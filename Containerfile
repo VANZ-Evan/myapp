@@ -1,4 +1,6 @@
+
 FROM python:3.12-slim
+
 WORKDIR /app
 
 RUN apt-get update \
@@ -6,10 +8,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
+
 RUN pip install --no-cache-dir -r requirements.txt
+
 COPY app.py .
 
 RUN useradd -u 1001 -m appuser
+
 USER 1001
+
 EXPOSE 8080
-CMD ["gunicorn", "-b", "0.0.0.0:8080", "app:app"]
+
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "app:app"]
