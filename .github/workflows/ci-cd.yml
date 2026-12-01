@@ -1,5 +1,3 @@
-.github/workflows/ci-cd.yml
-
 name: ci-cd
 
 on:
@@ -75,6 +73,3 @@ jobs:
           podman tag $LOCAL_IMAGE $REMOTE_IMAGE:latest
           podman push $REMOTE_IMAGE:${{ github.sha }}
           podman push $REMOTE_IMAGE:latest
-
-
-
