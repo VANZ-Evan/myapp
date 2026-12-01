@@ -15,6 +15,9 @@ permissions:
   contents: read
 
 jobs:
+  # ==========================================
+  # CONTINUOUS INTEGRATION
+  # ==========================================
   ci:
     name: Continuous Integration
     runs-on: ubuntu-latest
@@ -24,29 +27,38 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Setup Python
+      # 2. Setup Podman
+      - name: Setup Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          podman --version
+
+      # 3. Setup Python
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # 3. Unit Test
+      # 4. Unit Test
       - name: Unit test
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
           pytest -v
 
-      # 4. Build Image dengan Podman
+      # 5. Build Image
       - name: Build image dengan Podman
         run: |
-          podman build -f Containerfile -t "$LOCAL_IMAGE" .
+          podman build \
+            --pull \
+            --no-cache \
+            -f Containerfile \
+            -t "$LOCAL_IMAGE" .
 
-          echo "Memeriksa konfigurasi image..."
-          podman image inspect "$LOCAL_IMAGE" \
-            --format 'Ports: {{.Config.ExposedPorts}} CMD: {{.Config.Cmd}}'
+          podman image inspect "$LOCAL_IMAGE"
 
-      # 5. Smoke Test Container
+      # 6. Smoke Test Container
       - name: Smoke test container
         run: |
           podman run -d \
@@ -61,16 +73,18 @@ jobs:
           for i in {1..15}; do
             if curl --connect-timeout 2 --max-time 5 \
               -fsS http://127.0.0.1:8080/health; then
+
               echo ""
               echo "Smoke test berhasil!"
               exit 0
             fi
 
-            echo "Percobaan ke-$i gagal, menunggu aplikasi..."
+            echo "Percobaan ke-$i gagal..."
             sleep 2
           done
 
           echo "Smoke test gagal!"
+
           echo "Status container:"
           podman ps -a
 
@@ -82,21 +96,24 @@ jobs:
 
           exit 1
 
-      # 6. Simpan Image sebagai Artifact
+      # 7. Simpan Image
       - name: Simpan image sebagai arsip
         run: |
-          podman save -o image.tar "$LOCAL_IMAGE"
+          podman save \
+            --format docker-archive \
+            -o image.tar \
+            "$LOCAL_IMAGE"
 
-      # 7. Scan Kerentanan dengan Trivy
+      # 8. Security Scan
       - name: Scan kerentanan (Trivy)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           input: image.tar
-          severity: CRITICAL,HIGH
+          severity: HIGH,CRITICAL
           exit-code: "1"
           ignore-unfixed: true
 
-      # 8. Upload Image sebagai Artifact
+      # 9. Upload Artifact
       - name: Upload image sebagai artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
@@ -105,7 +122,9 @@ jobs:
           path: image.tar
           retention-days: 1
 
-  # 9. CONTINUOUS DELIVERY
+  # ==========================================
+  # CONTINUOUS DELIVERY
+  # ==========================================
   delivery:
     name: Continuous Delivery
     needs: ci
@@ -113,21 +132,26 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 10. Download Image
+      # 10. Setup Podman
+      - name: Setup Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          podman --version
+
+      # 11. Download Artifact
       - name: Download image hasil CI
         uses: actions/download-artifact@v4
         with:
           name: image
 
-      # 11. Load Image
+      # 12. Load Image
       - name: Load image
         run: |
           podman load -i image.tar
-
-          echo "Memeriksa image..."
           podman images
 
-      # 12. Validasi Credentials
+      # 13. Validasi Credentials
       - name: Validasi Docker Hub credentials
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
@@ -143,16 +167,17 @@ jobs:
             exit 1
           }
 
-      # 13. Login Docker Hub
+      # 14. Login Docker Hub
       - name: Login ke Docker Hub
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           echo "$DOCKERHUB_TOKEN" | podman login docker.io \
-            -u "$DOCKERHUB_USERNAME" --password-stdin
+            -u "$DOCKERHUB_USERNAME" \
+            --password-stdin
 
-      # 14. Tag dan Push Image
+      # 15. Tag dan Push Image
       - name: Beri tag dan push
         run: |
           podman tag "$LOCAL_IMAGE" "$REMOTE_IMAGE:${{ github.sha }}"
@@ -161,4 +186,7 @@ jobs:
           podman push "$REMOTE_IMAGE:${{ github.sha }}"
           podman push "$REMOTE_IMAGE:latest"
 
-          echo "Image berhasil dikirim ke Docker Hub!"
+          echo "================================"
+          echo "IMAGE BERHASIL DI-PUSH!"
+          echo "================================"
+          echo "$REMOTE_IMAGE:latest"
