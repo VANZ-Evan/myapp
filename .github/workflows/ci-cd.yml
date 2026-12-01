@@ -17,6 +17,7 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -24,24 +25,54 @@ jobs:
         with:
           python-version: "3.12"
 
+      # 1. Unit Test
       - name: Unit test
         run: |
           pip install -r requirements.txt pytest
           pytest
 
+      # 2. Build Image
       - name: Build image dengan Podman
-        run: podman build -t "$LOCAL_IMAGE" .
+        run: |
+          podman build -t "$LOCAL_IMAGE" .
 
+      # 3. Smoke Test Container
       - name: Smoke test container
         run: |
           podman run -d --name smoke -p 8080:8080 "$LOCAL_IMAGE"
-          sleep 3
-          curl -f http://localhost:8080/health
-          podman rm -f smoke
 
+          echo "Menunggu aplikasi berjalan..."
+
+          for i in {1..10}; do
+            if curl --connect-timeout 2 --max-time 5 -fsS http://localhost:8080/health; then
+              echo "Smoke test berhasil!"
+              exit 0
+            fi
+
+            echo "Percobaan ke-$i gagal, menunggu aplikasi..."
+            sleep 2
+          done
+
+          echo "Smoke test gagal!"
+          echo "Memeriksa status container..."
+          podman ps -a
+
+          echo "Memeriksa log aplikasi..."
+          podman logs smoke || true
+
+          echo "Memeriksa port container..."
+          podman port smoke || true
+
+          exit 1
+        if: always()
+        continue-on-error: false
+
+      # 4. Simpan Image
       - name: Simpan image sebagai arsip
-        run: podman save -o image.tar "$LOCAL_IMAGE"
+        run: |
+          podman save -o image.tar "$LOCAL_IMAGE"
 
+      # 5. Scan Keamanan
       - name: Scan kerentanan (Trivy)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -50,6 +81,7 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
 
+      # 6. Upload Artifact
       - name: Upload image sebagai artifact
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
@@ -58,10 +90,12 @@ jobs:
           path: image.tar
           retention-days: 1
 
+  # 7. DELIVERY
   delivery:
     needs: ci
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+
     steps:
       - name: Download image hasil CI
         uses: actions/download-artifact@v4
@@ -69,8 +103,10 @@ jobs:
           name: image
 
       - name: Load image
-        run: podman load -i image.tar
+        run: |
+          podman load -i image.tar
 
+      # 8. Login Docker Hub
       - name: Login ke Docker Hub
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
@@ -79,9 +115,11 @@ jobs:
           echo "$DOCKERHUB_TOKEN" | podman login docker.io \
             -u "$DOCKERHUB_USERNAME" --password-stdin
 
+      # 9. Push Image
       - name: Beri tag dan push
         run: |
           podman tag "$LOCAL_IMAGE" "$REMOTE_IMAGE:${{ github.sha }}"
           podman tag "$LOCAL_IMAGE" "$REMOTE_IMAGE:latest"
+
           podman push "$REMOTE_IMAGE:${{ github.sha }}"
           podman push "$REMOTE_IMAGE:latest"
